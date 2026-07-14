@@ -64,20 +64,28 @@ end
 if ENV['SIGMA_API_TOKEN'].nil?
   _auth_candidates = [ENV['SIGMA_WORKDIR'], Dir.pwd].compact
                         .map { |d| File.join(d, 'auth.json') }
-  _auth_path = _auth_candidates.find { |p| File.exist?(p) }
-  if _auth_path
+  _auth_candidates.each do |_auth_path|
+    next unless File.exist?(_auth_path)
     begin
       _auth = JSON.parse(File.read(_auth_path, encoding: 'bom|utf-8'))
+      raise JSON::ParserError, 'expected a JSON object' unless _auth.is_a?(Hash)
       if _auth['SIGMA_API_TOKEN']
         ENV['SIGMA_API_TOKEN'] ||= _auth['SIGMA_API_TOKEN']
         # get_token.py writes auth.json at mint time, so the file's mtime IS
         # the token's mint time — record it so auth_token can age the token
         # out proactively instead of discovering staleness via a mid-phase 401.
-        ENV['SIGMA_TOKEN_MINTED_AT'] ||= File.mtime(_auth_path).utc.iso8601
+        begin
+          ENV['SIGMA_TOKEN_MINTED_AT'] ||= File.mtime(_auth_path).utc.iso8601
+        rescue SystemCallError => e
+          warn "WARNING: could not read token age from #{_auth_path}: #{e.message}"
+        end
       end
       ENV['SIGMA_BASE_URL'] ||= _auth['SIGMA_BASE_URL'] if _auth['SIGMA_BASE_URL']
+      break
     rescue JSON::ParserError
-      # A corrupt auth.json must not wedge the run — fall through to self-mint.
+      warn "WARNING: #{_auth_path} is not a valid auth.json object; trying the next auth.json"
+    rescue SystemCallError => e
+      warn "WARNING: could not read #{_auth_path}: #{e.class}: #{e.message}; trying the next auth.json"
     end
   end
 end
@@ -92,9 +100,11 @@ module Sigma
   TOKEN_TTL_SECONDS = 50 * 60
 
   @token_mutex = Mutex.new
+  @refresh_condition = ConditionVariable.new
   @token_override = nil
   @minted_at = nil
   @refresh_inflight = false
+  @refresh_error = nil
 
   module_function
 
@@ -143,8 +153,14 @@ module Sigma
   # exchange and share the result. Returns the new token.
   def refresh_token!
     @token_mutex.synchronize do
-      return @token_override if @refresh_inflight
+      if @refresh_inflight
+        @refresh_condition.wait(@token_mutex) while @refresh_inflight
+        raise @refresh_error if @refresh_error
+        raise AuthError, 'token refresh completed without a token' if @token_override.nil? || @token_override.empty?
+        return @token_override
+      end
       @refresh_inflight = true
+      @refresh_error = nil
     end
     begin
       cid    = ENV.fetch('SIGMA_CLIENT_ID')     { raise AuthError, 'SIGMA_CLIENT_ID not set' }
@@ -170,8 +186,14 @@ module Sigma
       ENV['SIGMA_API_TOKEN'] = tok
       ENV['SIGMA_TOKEN_MINTED_AT'] = now.utc.iso8601
       tok
+    rescue StandardError => e
+      @token_mutex.synchronize { @refresh_error = e }
+      raise
     ensure
-      @token_mutex.synchronize { @refresh_inflight = false }
+      @token_mutex.synchronize do
+        @refresh_inflight = false
+        @refresh_condition.broadcast
+      end
     end
   end
 

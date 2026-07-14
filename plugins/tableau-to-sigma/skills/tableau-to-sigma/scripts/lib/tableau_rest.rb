@@ -31,8 +31,11 @@ module Tableau
   class AuthError < Error; end
 
   @token_mutex = Mutex.new
+  @refresh_condition = ConditionVariable.new
   @token_override = nil
   @site_id_override = nil
+  @refresh_inflight = false
+  @refresh_error = nil
 
   module_function
 
@@ -58,8 +61,16 @@ module Tableau
   # Single-flight: concurrent callers all wait for one signin and share the result.
   def refresh_token!
     @token_mutex.synchronize do
-      return @token_override if @refresh_inflight
+      if @refresh_inflight
+        @refresh_condition.wait(@token_mutex) while @refresh_inflight
+        raise @refresh_error if @refresh_error
+        if @token_override.nil? || @token_override.empty? || @site_id_override.nil? || @site_id_override.empty?
+          raise AuthError, 'signin completed without a token or site id'
+        end
+        return @token_override
+      end
       @refresh_inflight = true
+      @refresh_error = nil
     end
     begin
       name = ENV.fetch('TABLEAU_PAT_NAME')   { raise AuthError, 'TABLEAU_PAT_NAME not set — cannot refresh' }
@@ -73,13 +84,24 @@ module Tableau
       res = Net::HTTP.start(uri.host, uri.port, use_ssl: true, read_timeout: 30) { |h| h.request(req) }
       raise AuthError, "signin -> #{res.code} #{res.body}" unless res.is_a?(Net::HTTPSuccess)
       j = JSON.parse(res.body)
+      token = j.dig('credentials', 'token')
+      signed_in_site_id = j.dig('credentials', 'site', 'id')
+      if token.nil? || token.empty? || signed_in_site_id.nil? || signed_in_site_id.empty?
+        raise AuthError, 'signin returned no credentials token or site id'
+      end
       @token_mutex.synchronize do
-        @token_override = j.dig('credentials', 'token')
-        @site_id_override = j.dig('credentials', 'site', 'id')
+        @token_override = token
+        @site_id_override = signed_in_site_id
       end
       @token_override
+    rescue StandardError => e
+      @token_mutex.synchronize { @refresh_error = e }
+      raise
     ensure
-      @token_mutex.synchronize { @refresh_inflight = false }
+      @token_mutex.synchronize do
+        @refresh_inflight = false
+        @refresh_condition.broadcast
+      end
     end
   end
 

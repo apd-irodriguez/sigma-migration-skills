@@ -66,9 +66,11 @@ class SigmaAuthError(SigmaError):
 
 # --- module state (mirrors the Ruby class ivars) ---------------------------
 _token_mutex = threading.Lock()
+_refresh_condition = threading.Condition(_token_mutex)
 _token_override = None
 _minted_at = None  # epoch seconds when THIS process minted the current token
 _refresh_inflight = False
+_refresh_error = None
 
 
 def _iso_z(epoch):
@@ -124,8 +126,18 @@ def _load_auth_json(env=None, cwd=None):
             # utf-8-sig strips a UTF-8 BOM if present (Windows PowerShell writes one).
             with open(p, encoding="utf-8-sig") as fh:
                 auth = json.load(fh)
-        except (OSError, ValueError):
-            return  # fall through to self-mint
+            if not isinstance(auth, dict):
+                raise ValueError("expected a JSON object")
+        except ValueError:
+            print(f"WARNING: {p} is not a valid auth.json object; "
+                  "trying the next auth.json",
+                  file=sys.stderr)
+            continue
+        except OSError as exc:
+            print(f"WARNING: could not read {p}: {type(exc).__name__}: {exc}; "
+                  "trying the next auth.json",
+                  file=sys.stderr)
+            continue
         if auth.get("SIGMA_API_TOKEN"):
             env.setdefault("SIGMA_API_TOKEN", auth["SIGMA_API_TOKEN"])
             # get_token.py writes auth.json at mint time, so the file's mtime
@@ -134,8 +146,9 @@ def _load_auth_json(env=None, cwd=None):
             # mid-phase 401.
             try:
                 env.setdefault("SIGMA_TOKEN_MINTED_AT", _iso_z(os.path.getmtime(p)))
-            except OSError:
-                pass
+            except OSError as exc:
+                print(f"WARNING: could not read token age from {p}: {exc}",
+                      file=sys.stderr)
         if auth.get("SIGMA_BASE_URL"):
             env.setdefault("SIGMA_BASE_URL", auth["SIGMA_BASE_URL"])
         return
@@ -218,14 +231,20 @@ def _ssl_context():
         return ctx
     try:
         import truststore  # OS trust store; the faithful match for curl/Ruby reachability
+    except ModuleNotFoundError as exc:
+        if exc.name != "truststore":
+            raise
+        truststore = None
+    if truststore is not None:
         return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    except Exception:
-        pass
     try:
         import certifi
+    except ModuleNotFoundError as exc:
+        if exc.name != "certifi":
+            raise
+        certifi = None
+    if certifi is not None:
         return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        pass
     return ssl.create_default_context()
 
 
@@ -245,13 +264,20 @@ def _send(method, url, headers, body, timeout):
 
 def refresh_token():
     """Re-do the OAuth client_credentials exchange and cache the new token.
-    Single-flight: a re-entrant call while a refresh is in progress returns the
-    current override rather than launching a second exchange."""
-    global _refresh_inflight, _token_override, _minted_at
-    with _token_mutex:
+    Single-flight: concurrent callers wait for the in-progress exchange and
+    receive its token or its error."""
+    global _refresh_inflight, _refresh_error, _token_override, _minted_at
+    with _refresh_condition:
         if _refresh_inflight:
+            while _refresh_inflight:
+                _refresh_condition.wait()
+            if _refresh_error is not None:
+                raise _refresh_error
+            if not _token_override:
+                raise SigmaAuthError("token refresh completed without a token")
             return _token_override
         _refresh_inflight = True
+        _refresh_error = None
     try:
         cid = os.environ.get("SIGMA_CLIENT_ID")
         if not cid:
@@ -284,9 +310,14 @@ def refresh_token():
         os.environ["SIGMA_API_TOKEN"] = tok
         os.environ["SIGMA_TOKEN_MINTED_AT"] = _iso_z(now)
         return tok
+    except Exception as exc:
+        with _refresh_condition:
+            _refresh_error = exc
+        raise
     finally:
-        with _token_mutex:
+        with _refresh_condition:
             _refresh_inflight = False
+            _refresh_condition.notify_all()
 
 
 def request(method, path, body=None, content_type="application/json",
