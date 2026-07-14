@@ -144,7 +144,7 @@ class AuthJson(Base):
         with redirect_stderr(err):
             sigma_rest._load_auth_json(cwd=d)  # must not raise
         self.assertNotIn("SIGMA_API_TOKEN", os.environ)
-        self.assertIn("could not read", err.getvalue())
+        self.assertIn("not a valid auth.json object", err.getvalue())
 
     def test_corrupt_workdir_falls_back_to_valid_cwd(self):
         cwd = self._workdir({"SIGMA_API_TOKEN": "cwdtok"})

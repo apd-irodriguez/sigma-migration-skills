@@ -82,8 +82,10 @@ if ENV['SIGMA_API_TOKEN'].nil?
       end
       ENV['SIGMA_BASE_URL'] ||= _auth['SIGMA_BASE_URL'] if _auth['SIGMA_BASE_URL']
       break
-    rescue JSON::ParserError, SystemCallError => e
-      warn "WARNING: could not read #{_auth_path}: #{e.message}; trying the next auth.json"
+    rescue JSON::ParserError
+      warn "WARNING: #{_auth_path} is not a valid auth.json object; trying the next auth.json"
+    rescue SystemCallError => e
+      warn "WARNING: could not read #{_auth_path}: #{e.class}: #{e.message}; trying the next auth.json"
     end
   end
 end

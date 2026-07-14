@@ -128,8 +128,14 @@ def _load_auth_json(env=None, cwd=None):
                 auth = json.load(fh)
             if not isinstance(auth, dict):
                 raise ValueError("expected a JSON object")
-        except (OSError, ValueError) as exc:
-            print(f"WARNING: could not read {p}: {exc}; trying the next auth.json",
+        except ValueError:
+            print(f"WARNING: {p} is not a valid auth.json object; "
+                  "trying the next auth.json",
+                  file=sys.stderr)
+            continue
+        except OSError as exc:
+            print(f"WARNING: could not read {p}: {type(exc).__name__}: {exc}; "
+                  "trying the next auth.json",
                   file=sys.stderr)
             continue
         if auth.get("SIGMA_API_TOKEN"):
