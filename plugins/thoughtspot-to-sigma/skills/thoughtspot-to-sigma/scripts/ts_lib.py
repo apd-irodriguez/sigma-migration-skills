@@ -20,13 +20,12 @@ SCALE NOTES (2026-06-11, for 20-40+ liveboard estates):
     keyed (metadata_id, modified-epoch-ms) — re-runs and multi-liveboard
     migrations skip unchanged exports entirely (hit/miss logged).
 """
-import http.client, json, os, ssl, threading, urllib.parse
+import http.client, json, os, threading, urllib.parse
+import tls_context
 
 HOST = os.environ.get("TS_HOST", "").rstrip("/")
 TOKEN = os.environ.get("TS_TOKEN", "")
-# Trials often sit behind corp TLS interception whose CA Python won't verify
-# (curl uses the system store and works). Use an unverified context.
-_SSL = ssl._create_unverified_context()
+SSL_CONTEXT = tls_context.context("TS_INSECURE_TLS", "ThoughtSpot")
 _TL = threading.local()      # one persistent keep-alive connection per thread
 
 
@@ -34,7 +33,7 @@ def _conn():
     c = getattr(_TL, "conn", None)
     if c is None:
         netloc = urllib.parse.urlparse(HOST).netloc
-        c = http.client.HTTPSConnection(netloc, context=_SSL, timeout=120)
+        c = http.client.HTTPSConnection(netloc, context=SSL_CONTEXT, timeout=120)
         _TL.conn = c
     return c
 

@@ -16,11 +16,10 @@ Usage:
   python3 ts_screenshot.py <LIVEBOARD_ID> --viz <guid>  # one viz
 Env: TS_HOST, TS_TOKEN, TS_WORKDIR (default outdir = <TS_WORKDIR or ./ts-migration>/png).
 """
-import os, sys, json, ssl, struct, urllib.request, urllib.error, re, zlib
+import os, sys, json, struct, urllib.request, urllib.error, re, zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import yaml, ts_lib
 yaml.SafeLoader.add_constructor("tag:yaml.org,2002:value", lambda l, n: l.construct_scalar(n))
-_SSL = ssl._create_unverified_context()
 
 def png_health(data):
     """Heuristic blank/placeholder detection without PIL. Returns (ok, reason).
@@ -60,7 +59,7 @@ def viz_png(lb_id, viz_guid, out_path):
     req = urllib.request.Request(f"{ts_lib.HOST}/api/rest/2.0/report/liveboard",
         data=body, method="POST",
         headers={"Authorization": f"Bearer {ts_lib.TOKEN}", "Content-Type": "application/json"})
-    data = urllib.request.urlopen(req, context=_SSL).read()
+    data = urllib.request.urlopen(req, context=ts_lib.SSL_CONTEXT).read()
     ok, reason = png_health(data)
     if not ok:
         raise RuntimeError(reason)
