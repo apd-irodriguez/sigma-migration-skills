@@ -71,7 +71,7 @@ Exit codes: 0 = done, all gates GREEN; 3 = MCP convert request emitted (resume
 with --converted); 10 = RLS found, decision needed (nothing posted); 2 = built
 but a parity/hard gate FAILED; other = error.
 """
-import argparse, csv, glob, io, json, os, re, statistics, subprocess, sys, time
+import argparse, ast, csv, glob, io, json, operator, os, re, statistics, subprocess, sys, time
 import urllib.request, urllib.error
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -83,6 +83,45 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 T0 = time.time()
 MCP_TOOL = "mcp__sigma-data-model__convert_lookml_to_sigma"
 VENDORED_CONVERTER = os.path.join(HERE, "..", "converter", "lookml.mjs")
+
+_ARITHMETIC_BINARY = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Mod: operator.mod,
+}
+_ARITHMETIC_UNARY = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+
+
+def _safe_arithmetic(expr):
+    tree = ast.parse(expr, mode="eval")
+    if sum(1 for _ in ast.walk(tree)) > 100:
+        raise ValueError("arithmetic expression is too complex")
+
+    def evaluate(node):
+        if isinstance(node, ast.Expression):
+            return evaluate(node.body)
+        if isinstance(node, ast.Constant):
+            if node.value is None or type(node.value) in (int, float):
+                return node.value
+            raise ValueError("unsupported arithmetic constant")
+        if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC_BINARY:
+            return _ARITHMETIC_BINARY[type(node.op)](
+                evaluate(node.left), evaluate(node.right))
+        if isinstance(node, ast.UnaryOp) and type(node.op) in _ARITHMETIC_UNARY:
+            return _ARITHMETIC_UNARY[type(node.op)](evaluate(node.operand))
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id == "NullIf" and len(node.args) == 2
+                and not node.keywords):
+            left, right = evaluate(node.args[0]), evaluate(node.args[1])
+            return None if left == right else left
+        raise ValueError("unsupported arithmetic expression")
+
+    return evaluate(tree)
 
 
 def resolve_converter():
@@ -366,8 +405,7 @@ class SourceEval:
                 expr = re.sub(r"\$\{TABLE\}\.", "", expr)
                 expr = re.sub(r"\bNULLIF\s*\(", "NullIf(", expr, flags=re.I)
                 try:
-                    return eval(expr, {"__builtins__": {}},          # noqa: S307 — arithmetic only
-                                {"NullIf": lambda x, y: None if x == y else x})
+                    return _safe_arithmetic(expr)
                 except Exception:
                     return None
         d = self.display(field)
