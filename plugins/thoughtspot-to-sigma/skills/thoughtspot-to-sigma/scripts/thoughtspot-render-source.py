@@ -63,7 +63,6 @@ import argparse
 import json
 import os
 import shutil
-import ssl
 import subprocess
 import sys
 import tempfile
@@ -84,7 +83,6 @@ except Exception:  # ts_screenshot imports yaml at module load; guard the dep
             return False, "not a PNG (error body?)"
         return True, "png signature ok"
 
-_SSL = ssl._create_unverified_context()
 ENDPOINT = "/api/rest/2.0/report/liveboard"
 
 
@@ -96,7 +94,7 @@ def _post_report(body, timeout=180):
                  "Content-Type": "application/json",
                  # The TS Cloud edge WAF rejects UA-less requests with an HTML 403.
                  "User-Agent": "thoughtspot-to-sigma/1.0"})
-    with urllib.request.urlopen(req, context=_SSL, timeout=timeout) as r:
+    with urllib.request.urlopen(req, context=ts_lib.SSL_CONTEXT, timeout=timeout) as r:
         return r.read()
 
 

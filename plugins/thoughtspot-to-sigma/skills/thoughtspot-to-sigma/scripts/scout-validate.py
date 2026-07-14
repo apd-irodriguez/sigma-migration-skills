@@ -23,10 +23,11 @@ as scouted (validated → ok; error → escalated):
 Env: SIGMA_BASE_URL, SIGMA_API_TOKEN (eval get-token.sh first).
 Prints JSON: {status: validated|error, workbook_id, error, ...}. Cleans up the test workbook.
 """
-import json, os, sys, ssl, urllib.request, argparse, datetime, re
+import json, os, sys, urllib.request, argparse, datetime, re
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
 import scout_gate
-_SSL = ssl._create_unverified_context()
+import tls_context
+_SSL = tls_context.context("SIGMA_INSECURE_TLS", "Sigma")
 
 BASE = os.environ["SIGMA_BASE_URL"]; TOK = os.environ["SIGMA_API_TOKEN"]
 def api(method, path, body=None, accept_json=True):

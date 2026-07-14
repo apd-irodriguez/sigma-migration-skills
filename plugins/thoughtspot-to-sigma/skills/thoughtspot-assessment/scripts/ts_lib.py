@@ -7,13 +7,12 @@ in the browser tab where you're logged in, or via Develop > REST Playground.
 For a service identity, enable Trusted Auth (Develop > Customizations >
 Security Settings) and POST username+secret_key to auth/token/full.
 """
-import json, os, ssl, urllib.request, urllib.error
+import json, os, urllib.request, urllib.error
+import tls_context
 
 HOST = os.environ.get("TS_HOST", "").rstrip("/")
 TOKEN = os.environ.get("TS_TOKEN", "")
-# Trials often sit behind corp TLS interception whose CA Python won't verify
-# (curl uses the system store and works). Use an unverified context.
-_SSL = ssl._create_unverified_context()
+SSL_CONTEXT = tls_context.context("TS_INSECURE_TLS", "ThoughtSpot")
 
 
 def _req(path, body=None, method="POST"):
@@ -23,7 +22,7 @@ def _req(path, body=None, method="POST"):
         headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json",
                  "Accept": "application/json"})
     try:
-        raw = urllib.request.urlopen(r, context=_SSL).read().decode()
+        raw = urllib.request.urlopen(r, context=SSL_CONTEXT).read().decode()
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"TS {method} {path} -> {e.code}: {e.read().decode()[:400]}")
     # TML export embeds raw control chars in the JSON string values

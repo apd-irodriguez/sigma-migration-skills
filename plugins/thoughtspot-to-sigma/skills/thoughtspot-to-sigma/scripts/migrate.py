@@ -34,10 +34,10 @@ Env:
   TS_DB, TS_SCHEMA                          warehouse db/schema for the model's tables
   TS_WORKDIR                                default for --workdir (else ./ts-migration)
 """
-import argparse, json, os, re, ssl, subprocess, sys, time, urllib.request, urllib.error
+import argparse, json, os, re, subprocess, sys, time, urllib.request, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
-import yaml, ts_common, apply_layouts, scout_gate
+import yaml, ts_common, apply_layouts, scout_gate, tls_context
 yaml.SafeLoader.add_constructor("tag:yaml.org,2002:value", lambda l, n: l.construct_scalar(n))
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,7 +47,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 _VENDORED_CONV = os.path.join(HERE, "..", "converter", "thoughtspot.mjs")
 if not os.environ.get("CONVERTER_PATH") and os.path.exists(_VENDORED_CONV):
     os.environ["CONVERTER_PATH"] = _VENDORED_CONV
-_SSL = ssl._create_unverified_context()
+_SSL = tls_context.context("SIGMA_INSECURE_TLS", "Sigma")
 MCP_TOOL = "mcp__sigma-data-model__convert_thoughtspot_to_sigma"
 
 # Unattended mode (set from --yes in main). Regression fix (gap-scout PR #153):

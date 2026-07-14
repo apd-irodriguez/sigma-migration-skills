@@ -16,8 +16,9 @@ Usage: python3 apply_layouts.py [--workdir DIR]   # all workbooks in <workdir>/m
        python3 apply_layouts.py <wbId> ...        # specific workbooks (auto grid)
 Env: SIGMA_BASE_URL, SIGMA_API_TOKEN, TS_WORKDIR (default for --workdir), TS_ROW_SCALE
 """
-import argparse, json, os, ssl, sys, urllib.request, urllib.error
-_SSL = ssl._create_unverified_context()
+import argparse, json, os, sys, urllib.request, urllib.error
+import tls_context
+_SSL = tls_context.context("SIGMA_INSECURE_TLS", "Sigma")
 
 TS_GRID_COLS = 12                                   # ThoughtSpot Liveboard grid
 COL_SCALE = 24 // TS_GRID_COLS                      # → Sigma's 24-col grid

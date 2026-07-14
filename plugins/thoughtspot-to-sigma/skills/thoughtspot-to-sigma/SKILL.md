@@ -40,8 +40,10 @@ browser tab (or Develop → REST Playground) and copy the `token`. For a service
 identity, enable Trusted Auth (Develop → Customizations → Security Settings) and
 POST `username`+`secret_key` to `auth/token/full`. Sigma side uses
 `SIGMA_BASE_URL` + `SIGMA_API_TOKEN` (vendored `scripts/get-token.sh`).
-Trials often sit behind corp TLS — the Python helpers use an unverified SSL
-context (curl uses the system store and works).
+TLS certificates are verified by default using the OS trust store when
+`truststore` is installed, then certifi / Python's default store. For a
+temporary self-signed development instance only, `TS_INSECURE_TLS=1` disables
+verification with a warning; never use it in production.
 
 ## Source dashboard PNG + value anchors (Phase 1d — MANDATORY for the measured gates)
 

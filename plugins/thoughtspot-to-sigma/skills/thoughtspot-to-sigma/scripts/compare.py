@@ -8,11 +8,12 @@ diff: chart kind, and whether the element resolved). Dependency-free (base64 img
 
 Env: TS_HOST, TS_TOKEN, SIGMA_BASE_URL, SIGMA_API_TOKEN.
 """
-import argparse, base64, json, os, ssl, sys, time, urllib.request, urllib.error, html
+import argparse, base64, json, os, sys, time, urllib.request, urllib.error, html
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import yaml, ts_lib
+import yaml, ts_lib, tls_context
 yaml.SafeLoader.add_constructor("tag:yaml.org,2002:value", lambda l, n: l.construct_scalar(n))
-SBASE = os.environ["SIGMA_BASE_URL"]; STOK = os.environ["SIGMA_API_TOKEN"]; _SSL = ssl._create_unverified_context()
+SBASE = os.environ["SIGMA_BASE_URL"]; STOK = os.environ["SIGMA_API_TOKEN"]
+_SIGMA_SSL = tls_context.context("SIGMA_INSECURE_TLS", "Sigma")
 
 # TS chart type -> the Sigma element kind the migration produces (for the structural check)
 EXPECTED = {"KPI": "kpi-chart", "COLUMN": "bar-chart", "BAR": "bar-chart", "LINE": "line-chart",
@@ -27,7 +28,7 @@ def ts_png(lb_id, viz_guid):
         try:
             r = urllib.request.Request(f"{ts_lib.HOST}/api/rest/2.0/report/liveboard", data=body, method="POST",
                 headers={"Authorization": f"Bearer {ts_lib.TOKEN}", "Content-Type": "application/json"})
-            return urllib.request.urlopen(r, context=_SSL).read()
+            return urllib.request.urlopen(r, context=ts_lib.SSL_CONTEXT).read()
         except Exception as e:
             if attempt == 2:
                 print(f"    (TS png failed: {type(e).__name__})"); return None
@@ -36,7 +37,7 @@ def ts_png(lb_id, viz_guid):
 def sigma(method, path, body=None, raw=False):
     r = urllib.request.Request(SBASE + path, data=(json.dumps(body).encode() if body else None), method=method,
         headers={"Authorization": "Bearer " + STOK, **({"Content-Type": "application/json"} if body else {})})
-    resp = urllib.request.urlopen(r, context=_SSL); return (resp.read() if raw else resp.read().decode()), resp.status
+    resp = urllib.request.urlopen(r, context=_SIGMA_SSL); return (resp.read() if raw else resp.read().decode()), resp.status
 
 def sigma_png(wb, el):
     txt, _ = sigma("POST", f"/v2/workbooks/{wb}/export", {"elementId": el, "format": {"type": "png", "pixelWidth": 900, "pixelHeight": 560}})

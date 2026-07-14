@@ -15,7 +15,9 @@ optional extra.
 Same as `thoughtspot-to-sigma`: `TS_HOST` + `TS_TOKEN` (SSO session token or
 Trusted-Auth service token). For the usage axis the identity needs admin scope so
 it can read the `TS: BI Server` system worksheet. No Sigma credentials needed —
-this only reads ThoughtSpot.
+this only reads ThoughtSpot. TLS certificates are verified by default;
+`TS_INSECURE_TLS=1` is an explicit, warning-emitting override for temporary
+self-signed development instances only.
 
 ## Run
 `scripts/scan.py` — inventories the instance via `metadata/search`
