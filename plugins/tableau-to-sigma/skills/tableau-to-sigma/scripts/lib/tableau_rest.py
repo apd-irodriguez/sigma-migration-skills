@@ -35,9 +35,11 @@ class TableauAuthError(TableauError):
 
 
 _token_mutex = threading.Lock()
+_refresh_condition = threading.Condition(_token_mutex)
 _token_override = None
 _site_id_override = None
 _refresh_inflight = False
+_refresh_error = None
 
 
 def _load_neutral_env(env=None):
@@ -133,14 +135,20 @@ def _ssl_context():
         return ctx
     try:
         import truststore  # OS trust store; the faithful match for curl/Ruby reachability
+    except ModuleNotFoundError as exc:
+        if exc.name != "truststore":
+            raise
+        truststore = None
+    if truststore is not None:
         return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    except Exception:
-        pass
     try:
         import certifi
+    except ModuleNotFoundError as exc:
+        if exc.name != "certifi":
+            raise
+        certifi = None
+    if certifi is not None:
         return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        pass
     return ssl.create_default_context()
 
 
@@ -159,11 +167,18 @@ def _send(method, url, headers, body, timeout):
 
 def refresh_token():
     """Re-sign in with the PAT env vars and cache token + site id. Single-flight."""
-    global _refresh_inflight, _token_override, _site_id_override
-    with _token_mutex:
+    global _refresh_inflight, _refresh_error, _token_override, _site_id_override
+    with _refresh_condition:
         if _refresh_inflight:
+            while _refresh_inflight:
+                _refresh_condition.wait()
+            if _refresh_error is not None:
+                raise _refresh_error
+            if not _token_override or not _site_id_override:
+                raise TableauAuthError("signin completed without a token or site id")
             return _token_override
         _refresh_inflight = True
+        _refresh_error = None
     try:
         name = os.environ.get("TABLEAU_PAT_NAME")
         if not name:
@@ -184,13 +199,22 @@ def refresh_token():
         if not (200 <= resp.status < 300):
             raise TableauAuthError(f"signin -> {resp.status} {resp.body.decode(errors='replace')}")
         j = json.loads(resp.body or b"{}")
+        token = _dig(j, "credentials", "token")
+        signed_in_site_id = _dig(j, "credentials", "site", "id")
+        if not token or not signed_in_site_id:
+            raise TableauAuthError("signin returned no credentials token or site id")
         with _token_mutex:
-            _token_override = _dig(j, "credentials", "token")
-            _site_id_override = _dig(j, "credentials", "site", "id")
+            _token_override = token
+            _site_id_override = signed_in_site_id
         return _token_override
+    except Exception as exc:
+        with _refresh_condition:
+            _refresh_error = exc
+        raise
     finally:
-        with _token_mutex:
+        with _refresh_condition:
             _refresh_inflight = False
+            _refresh_condition.notify_all()
 
 
 def request(method, path, body=None, content_type="application/json",

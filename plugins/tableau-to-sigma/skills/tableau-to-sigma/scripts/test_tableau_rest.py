@@ -11,7 +11,10 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 for _cand in (
@@ -37,8 +40,10 @@ class Base(unittest.TestCase):
         tr._token_override = None
         tr._site_id_override = None
         tr._refresh_inflight = False
+        tr._refresh_error = None
         self._sends = []
         self._queue = []
+        self._orig_send = tr._send
         tr._send = self._fake_send
         self._orig_neutral = tr.NEUTRAL_ENV
 
@@ -49,6 +54,7 @@ class Base(unittest.TestCase):
             else:
                 os.environ[k] = v
         tr.NEUTRAL_ENV = self._orig_neutral
+        tr._send = self._orig_send
 
     def _fake_send(self, method, url, headers, body, timeout):
         self._sends.append({"method": method, "url": url, "headers": headers,
@@ -141,6 +147,39 @@ class Refresh(Base):
         os.environ["TABLEAU_SERVER_URL"] = "https://ten.online.tableau.com"
         with self.assertRaises(tr.TableauAuthError):
             tr.refresh_token()
+
+    def test_missing_token_or_site_id_raises(self):
+        self._creds()
+        self.enqueue(200, {"credentials": {"site": {"id": "site-9"}}})
+        with self.assertRaisesRegex(tr.TableauAuthError, "no credentials token or site id"):
+            tr.refresh_token()
+
+    def test_concurrent_callers_share_token(self):
+        self._creds()
+        entered = threading.Event()
+        release = threading.Event()
+        sends = []
+
+        def blocking_send(*args):
+            sends.append(args)
+            entered.set()
+            release.wait(2)
+            return tr._Resp(200, json.dumps(
+                {"credentials": {"token": "shared", "site": {"id": "site-9"}}}))
+
+        tr._send = blocking_send
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(tr.refresh_token()))
+                   for _ in range(2)]
+        threads[0].start()
+        self.assertTrue(entered.wait(1))
+        threads[1].start()
+        self.assertTrue(threads[1].is_alive())
+        release.set()
+        for thread in threads:
+            thread.join(2)
+        self.assertEqual(results, ["shared", "shared"])
+        self.assertEqual(len(sends), 1)
 
 
 class Request(Base):
@@ -248,6 +287,21 @@ class SslContext(Base):
         ctx = tr._ssl_context()
         self.assertEqual(ctx.verify_mode, ssl.CERT_NONE)
         self.assertFalse(ctx.check_hostname)
+
+    def test_broken_truststore_is_not_silently_ignored(self):
+        def fail_context(_protocol):
+            raise RuntimeError("broken truststore")
+
+        real_import = __import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "truststore":
+                return SimpleNamespace(SSLContext=fail_context)
+            return real_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=fake_import):
+            with self.assertRaisesRegex(RuntimeError, "broken truststore"):
+                tr._ssl_context()
 
 
 if __name__ == "__main__":

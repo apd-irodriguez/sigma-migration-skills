@@ -10,7 +10,12 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
+from types import SimpleNamespace
+from unittest.mock import patch
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # sigma_rest.py lives in scripts/lib/ once fanned out; fall back to shared/lib
@@ -40,8 +45,10 @@ class Base(unittest.TestCase):
         sigma_rest._token_override = None
         sigma_rest._minted_at = None
         sigma_rest._refresh_inflight = False
+        sigma_rest._refresh_error = None
         self._sends = []
         self._queue = []
+        self._orig_send = sigma_rest._send
         sigma_rest._send = self._fake_send  # monkeypatch the HTTP seam
         self._orig_neutral = sigma_rest.NEUTRAL_ENV
 
@@ -52,6 +59,7 @@ class Base(unittest.TestCase):
             else:
                 os.environ[k] = v
         sigma_rest.NEUTRAL_ENV = self._orig_neutral
+        sigma_rest._send = self._orig_send
 
     def _fake_send(self, method, url, headers, body, timeout):
         self._sends.append({"method": method, "url": url, "headers": headers,
@@ -132,8 +140,19 @@ class AuthJson(Base):
 
     def test_corrupt_tolerated(self):
         d = self._workdir({}, corrupt=True)
-        sigma_rest._load_auth_json(cwd=d)  # must not raise
+        err = StringIO()
+        with redirect_stderr(err):
+            sigma_rest._load_auth_json(cwd=d)  # must not raise
         self.assertNotIn("SIGMA_API_TOKEN", os.environ)
+        self.assertIn("could not read", err.getvalue())
+
+    def test_corrupt_workdir_falls_back_to_valid_cwd(self):
+        cwd = self._workdir({"SIGMA_API_TOKEN": "cwdtok"})
+        wd = self._workdir({}, corrupt=True)
+        os.environ["SIGMA_WORKDIR"] = wd
+        with redirect_stderr(StringIO()):
+            sigma_rest._load_auth_json(cwd=cwd)
+        self.assertEqual(os.environ["SIGMA_API_TOKEN"], "cwdtok")
 
     def test_workdir_takes_precedence_over_cwd(self):
         cwd = self._workdir({"SIGMA_API_TOKEN": "cwdtok"})
@@ -297,6 +316,64 @@ class RefreshToken(Base):
         with self.assertRaises(sigma_rest.SigmaAuthError):
             sigma_rest.refresh_token()
 
+    def test_concurrent_callers_share_token(self):
+        self._creds()
+        entered = threading.Event()
+        release = threading.Event()
+        sends = []
+
+        def blocking_send(*args):
+            sends.append(args)
+            entered.set()
+            release.wait(2)
+            return sigma_rest._Resp(200, json.dumps({"access_token": "shared"}))
+
+        sigma_rest._send = blocking_send
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(sigma_rest.refresh_token()))
+                   for _ in range(2)]
+        threads[0].start()
+        self.assertTrue(entered.wait(1))
+        threads[1].start()
+        self.assertTrue(threads[1].is_alive())
+        release.set()
+        for thread in threads:
+            thread.join(2)
+        self.assertEqual(results, ["shared", "shared"])
+        self.assertEqual(len(sends), 1)
+
+    def test_concurrent_callers_share_error(self):
+        self._creds()
+        entered = threading.Event()
+        release = threading.Event()
+        sends = []
+
+        def blocking_send(*args):
+            sends.append(args)
+            entered.set()
+            release.wait(2)
+            return sigma_rest._Resp(401, "bad credentials")
+
+        sigma_rest._send = blocking_send
+        errors = []
+
+        def refresh():
+            try:
+                sigma_rest.refresh_token()
+            except Exception as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=refresh) for _ in range(2)]
+        threads[0].start()
+        self.assertTrue(entered.wait(1))
+        threads[1].start()
+        release.set()
+        for thread in threads:
+            thread.join(2)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all(isinstance(exc, sigma_rest.SigmaAuthError) for exc in errors))
+        self.assertEqual(len(sends), 1)
+
 
 class Request(Base):
     def _ready(self):
@@ -394,6 +471,21 @@ class SslContext(Base):
         ctx = sigma_rest._ssl_context()
         self.assertEqual(ctx.verify_mode, ssl.CERT_NONE)
         self.assertFalse(ctx.check_hostname)
+
+    def test_broken_truststore_is_not_silently_ignored(self):
+        def fail_context(_protocol):
+            raise RuntimeError("broken truststore")
+
+        real_import = __import__
+
+        def fake_import(name, *args, **kwargs):
+            if name == "truststore":
+                return SimpleNamespace(SSLContext=fail_context)
+            return real_import(name, *args, **kwargs)
+
+        with patch("builtins.__import__", side_effect=fake_import):
+            with self.assertRaisesRegex(RuntimeError, "broken truststore"):
+                sigma_rest._ssl_context()
 
 
 if __name__ == "__main__":
